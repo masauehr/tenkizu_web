@@ -1,6 +1,6 @@
 # cron-job.org 設定ガイド — 公開データの定期起動（tenkizu_web）
 
-作成: 2026-11-25（**設定完了**。テスト実行で 204 を確認・Actions に workflow_dispatch の起動を確認済み。本番の定期起動は 2026-11-25 UTC 17:30 から）
+作成: 2026-11-25（**設定完了**。テスト実行で 204 を確認・Actions に workflow_dispatch の起動を確認済み。ただし定期起動は Enable job が off で 2026-12-03 まで動いておらず、同日 on にして保存した）
 
 ## なぜ使うか
 `update-model.yml` の `schedule`（UTC 17〜23時の :30）は GitHub に間引かれ、2026-11-24 は1日1回（UTC 3時台）しか動かず、12Z 分の公開が約12時間遅れた。
@@ -21,9 +21,12 @@ nwp_chart_web・taiwan_radar_frames と同じく、**cron-job.org から GitHub 
 ## 手順
 1. **トークン**: 既存の `nwp-chart-web-dispatch`（Fine-grained・Actions: Read and write）の対象リポジトリに `tenkizu_web` を追加する（GitHub → Settings → Developer settings → Fine-grained tokens）。トークンの値は変わらず、期限（2027-02-08 01:45:40 UTC）も同じ。別トークンにしたいときは新規発行（権限は `tenkizu_web` の Actions だけ）。**トークンの値はチャット・ファイル・リポジトリに書かない。**
 2. **ジョブ**: cron-job.org で nwp_chart_web 用のジョブを複製し、URL の `nwp_chart_web` を `tenkizu_web` に、時刻を上の表に直す。
-3. **テスト実行**: 応答が `204` になり、Actions に `update-model` が `workflow_dispatch` で現れることを確認する。
-4. **期限通知**: トークンを共有する場合は nwp_chart_web 側の期限通知（Slack DM）がそのまま効く。別トークンにした場合は期限を `PUBLISH.md` に追記する。
+3. **有効化**: ジョブの **Enable job が on であることを確認**して保存する。テスト実行の `204` は URL とトークンの確認で、定期起動が有効であることの確認にはならない。
+4. **テスト実行**: 応答が `204` になり、Actions に `update-model` が `workflow_dispatch` で現れることを確認する。
+5. **期限通知**: トークンを共有する場合は nwp_chart_web 側の期限通知（Slack DM）がそのまま効く。別トークンにした場合は期限を `PUBLISH.md` に追記する。
 
 ## 確認
+- 定期起動が来ないときは、**まず Enable job が on か確認する**。2026-11-25〜12-03 は off のままで、定期起動が1回も動かなかった（`schedule` だけで更新されていた）。
+- 設定した次の定期起動の時刻を過ぎたら、`workflow_dispatch` の実行が増えたことを確認する。
 - 失敗が続くとジョブが自動で無効化されることがある。ときどき cron-job.org の履歴を見る。
 - `gh run list --workflow update-model` で、各時の :30/:55 付近に `workflow_dispatch` の実行が並んでいれば正常。
