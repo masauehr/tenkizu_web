@@ -171,6 +171,15 @@ def test_update_run_continues_when_only_the_first_probe_is_missing(tmp_path):
     assert res["not_yet"] == [] and res["made"] == len(snd.STATIONS) - 1 and len(res["missing"]) == 1
 
 
+def test_update_run_retries_all_stations_of_a_partly_made_time(tmp_path):
+    """作りかけの時刻は公開済みなので、残りの先頭2地点が欠測でも、その後ろの地点を取り直す。"""
+    t = snd.obs_times(datetime(2026, 11, 12, 6, 20, tzinfo=timezone.utc), count=1)
+    stations = ["47401", "47412", "47418", "47918"]
+    update_sounding.run(t, ["47401"], tmp_path, delay=0, fetch=lambda *a: {"p": [1]}, render=_touch_render)
+    res = update_sounding.run(t, stations, tmp_path, delay=0, fetch=lambda dt, w, s=None: {"p": [1]} if w == "47918" else None, render=_touch_render)
+    assert res["made"] == 1 and res["not_yet"] == [] and len(res["missing"]) == 2
+
+
 def test_update_run_continues_after_render_error(tmp_path):
     t = snd.obs_times(datetime(2026, 11, 12, 6, 20, tzinfo=timezone.utc), count=1)
     def bad_render(d, dt, wmo, m, p):

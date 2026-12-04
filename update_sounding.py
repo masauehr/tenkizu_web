@@ -9,6 +9,7 @@
 出力: output/sounding/<観測時刻 YYYYMMDDHH>/<WMO番号>_emagram.png と _pt.png、output/sounding/manifest.json。
 取得元は気象庁「過去の気象データ検索（高層）」（sounding.py の jma）。観測から公開までは半日〜1日ほどかかるので、
 **まだ公開されていない時刻は、先頭の2地点だけ試して見分け、残りの地点は取りにいかない**（無駄な要求を避ける）。
+この見分けは1枚も作れていない時刻だけ。作りかけの時刻は公開済みなので、残りの地点をすべて試す。
 取得できない（欠測・公開前）時刻・地点は飛ばし、次回の実行で取り直す（失敗にしない）。
 配信元への負荷を抑えるため、要求の間隔を空け、作成済みは取りにいかない。公開は publish.py --sounding。
 """
@@ -26,7 +27,7 @@ ROOT = Path(__file__).resolve().parent
 
 def run(times, stations, root=snd.SOUNDING_DIR, force=False, delay=2.0, session=None, fetch=None, render=None):
     """作図の本体。fetch・render はテストで差し替える。返り値: dict(made, skipped, missing, errors, not_yet)。
-    not_yet: まだ公開されていないとみなした観測時刻（先頭の2地点のどちらも無かった時刻）。"""
+    not_yet: まだ公開されていないとみなした観測時刻（1枚も作れていない時刻で、先頭の2地点のどちらも無かった時刻）。"""
     fetch = fetch or snd.fetch
     render = render or snd.render
     root = Path(root)
@@ -52,11 +53,12 @@ def run(times, stations, root=snd.SOUNDING_DIR, force=False, delay=2.0, session=
             return d
 
         got = {}
-        for w in todo[:2]:                                      # 公開前の時刻を、少ない要求で見分ける
+        started = any(tdir.glob("*.png"))                        # 1枚でもあれば公開済みの時刻（見分けは不要）
+        for w in ([] if started else todo[:2]):                                      # 公開前の時刻を、少ない要求で見分ける
             got[w] = get(w)
             if got[w] is not None and got[w] is not ERR:
                 break
-        if len(got) == min(2, len(todo)) and all(v is None for v in got.values()):
+        if not started and len(got) == min(2, len(todo)) and all(v is None for v in got.values()):
             res["not_yet"].append(f"{dt:%Y-%m-%d %H}Z")
             print(f"  まだ公開されていない {dt:%Y-%m-%d %H}Z（先頭の{len(got)}地点が無い）", flush=True)
             continue

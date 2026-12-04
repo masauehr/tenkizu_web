@@ -5,7 +5,8 @@
 目的: GitHub Actions が作った新しい初期値は公開側にしか無く、ローカル版（server.py）に出ない。
       これを取り込んで、ローカルでも同じ初期値を見られるようにする。
 動作: 公開ブランチの先頭コミットが前回と同じなら何もしない（重い取り込みを避ける）。
-      違えば ECMWF / GFS を順に取り込み、manifest.json を作り直す。
+      違えば ECMWF / GFS と実況エマグラムを順に取り込み、manifest.json を作り直す。
+      実況エマグラム（output/sounding）は公開側と同じく直近の観測時刻だけ残す（任意に作った output/sounding_custom は触らない）。
       GSM（ローカル専用）には触れない。
 
 使用例:
@@ -28,10 +29,12 @@ from types import SimpleNamespace
 import make_charts
 import nwp_data
 import publish
+import sounding
 
 ROOT = Path(__file__).resolve().parent
 STATE = ROOT / "logs" / "sync_state.json"
 MODELS = [m for m, c in nwp_data.MODELS.items() if not c.get("local_only")]
+SOUNDING_KEEP = 6  # 手元に残す実況の観測時刻の数（公開側の update_sounding.py の既定と同じ）
 
 
 def log(msg):
@@ -55,6 +58,14 @@ def prune(keep_days, dry_run=False):
                 if not dry_run:
                     shutil.rmtree(sub)
     return n
+
+
+def sync_sounding(remote, branch):
+    """公開済みの実況エマグラムを取り込み、古い観測時刻を消して manifest.json を合わせる。"""
+    publish.pull(SimpleNamespace(remote=remote, branch=branch, model=None, sounding=True))
+    for name in sounding.prune(sounding.SOUNDING_DIR, SOUNDING_KEEP):
+        log(f"古い観測時刻を削除: sounding/{name}")
+    sounding.write_manifest()
 
 
 def main():
@@ -88,6 +99,7 @@ def main():
         return 0
     for m in MODELS:
         publish.pull(SimpleNamespace(remote=a.remote, branch=a.branch, model=m, sounding=False))
+    sync_sounding(a.remote, a.branch)
     if a.keep_days > 0:
         prune(a.keep_days)
     make_charts.write_manifest()

@@ -234,3 +234,9 @@ robots.txt の確認結果（上の節）を受けて、**取得元をワイオ�
 - **sync の不具合**: `sync_public.py` が `publish.pull` に渡す引数に `sounding` が無く、`AttributeError` で約2週間（`logs/sync.log` に328回）ローカルへの取り込みが失敗していた。`publish.pull` に `--sounding`（実況エマグラム）を足したとき、呼び出し側を直し忘れたのが原因。`sounding=False` を渡して修正。launchd は終了コード1を返していたが気づきにくい（`launchctl list` の2列目）。
 - **公開側が古くなった原因**: update-model の GitHub `schedule`（UTC 17〜23時の :30）が間引かれ、1日1回（UTC 3時台）しか動かず、12Z分の公開が約12時間遅れた。nwp_chart_web・taiwan_radar_frames と同じ対策として、cron-job.org から `workflow_dispatch` を呼ぶ方式にした（17〜23時の :30 と :55＝1日14回・画面は JST で 2〜8時）。`schedule` は予備として残す。update-model は揃っていなければ何も作らず終わるので、多めに起動しても安全。設定は [CRON_JOB_ORG.md](CRON_JOB_ORG.md)。
 - 判断: トークンは nwp_chart_web 用（`nwp-chart-web-dispatch`）の対象に tenkizu_web を足して共用した。期限は同じ（2027-02-08）。
+
+## 実況エマグラムが更新されない不具合（2026-12-04）
+- **ローカル**: `sync_public.py` が実況を取り込んでいなかった（`sounding=False` のみ）。2026-11-25 の修正で引数の不足は直したが、実況の取り込みは足していなかった。`sync_sounding` を追加し、公開側と同じ直近6観測時刻だけ残す。
+- **取りこぼし**: `update_sounding.run` の「公開前」の見分けが作りかけの時刻にも働き、未作成地点の先頭2つが欠測だと残りを取りにいかなかった。画像が1枚でもある時刻は見分けを省く（要求は欠測地点の数だけ増える）。
+- **公開側の遅れ**: `update-sounding` の GitHub `schedule`（1日4回）が間引かれ、実際は1日2回ほどだった。手動実行で解消。cron-job.org からの起動は未設定。
+
