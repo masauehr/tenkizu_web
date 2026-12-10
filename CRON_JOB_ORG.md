@@ -25,8 +25,22 @@ nwp_chart_web・taiwan_radar_frames と同じく、**cron-job.org から GitHub 
 4. **テスト実行**: 応答が `204` になり、Actions に `update-model` が `workflow_dispatch` で現れることを確認する。
 5. **期限通知**: トークンを共有する場合は nwp_chart_web 側の期限通知（Slack DM）がそのまま効く。別トークンにした場合は期限を `PUBLISH.md` に追記する。
 
+## 実況エマグラム（update-sounding）のジョブ（2026-12-10 設定）
+`update-sounding.yml` の `schedule`（UTC 2・8・14・20時の :40）も GitHub に間引かれ、1日2回ほどしか動かず公開が遅れた（2026-12-04）。update-model と同じく cron-job.org から起動する。`update-sounding` は未作成の分だけ取得するので、多めに起動しても安全（同時実行は `concurrency` で1つ）。
+
+| 項目 | 設定 |
+|------|------|
+| URL | `https://api.github.com/repos/masauehr/tenkizu_web/actions/workflows/update-sounding.yml/dispatches` |
+| 方式・本文 | POST、`{"ref":"main"}`（`inputs` は付けない） |
+| ヘッダー・トークン | update-model のジョブと同じ（複製して作る） |
+| 実行時刻 | **JST 5:40・11:40・17:40・23:40**（UTC 20:40・2:40・8:40・14:40）。毎日 |
+| 正常な応答 | `204 No Content` |
+
+設定後は **Enable job が on** であること、テスト実行が `204` で Actions に `update-sounding` が `workflow_dispatch` で現れることを確認する（2026-12-10 確認済み）。
+
 ## 確認
 - 定期起動が来ないときは、**まず Enable job が on か確認する**。2026-11-25〜12-03 は off のままで、定期起動が1回も動かなかった（`schedule` だけで更新されていた）。
 - 設定した次の定期起動の時刻を過ぎたら、`workflow_dispatch` の実行が増えたことを確認する。
 - 失敗が続くとジョブが自動で無効化されることがある。ときどき cron-job.org の履歴を見る。
 - `gh run list --workflow update-model` で、各時の :30/:55 付近に `workflow_dispatch` の実行が並んでいれば正常。
+- 実況エマグラムは `gh run list --workflow update-sounding` で、JST 5:40・11:40・17:40・23:40 付近に `workflow_dispatch` の実行が並んでいれば正常。
