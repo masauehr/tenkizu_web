@@ -64,6 +64,19 @@ STATIONS = {
     "47945": ("南大東島", "南西諸島"),
 }
 
+MIN_LAYERS = 5                      # 描くのに必要な、気温のある層（地上を含む）の最少数
+TRUNC_P = 250.0                     # 気温のある最上層がこの気圧（hPa）より低い（高度が低い）と、観測が途中で終わっているとして注記する
+
+
+def truncation_note(p):
+    """気温のある最上層が TRUNC_P より下（気圧が大きい）なら、観測が途中で終わっている旨の文を返す。そうでなければ None。"""
+    p = np.asarray(p, dtype=float)
+    p = p[np.isfinite(p)]
+    if len(p) == 0 or float(p.min()) <= TRUNC_P:
+        return None
+    return f"観測は {float(p.min()):.0f}hPa まで（これより上は欠測）"
+
+
 LEGAL = ("出典：気象庁ホームページ「過去の気象データ検索（高層）」の指定気圧面の観測データ（" + JMA_PAGE + "）を加工して作成。"
          "観測値（地上と標準の気圧面）から、本サイトがエマグラム・温位エマグラムを作図したもので、気象庁の公式な図ではなく、いかなる国・機関の公式な図・予報でもありません。"
          "標準の気圧面だけなので、ワイオミング大学の詳しい観測（約100層）より粗い図です。")
@@ -159,8 +172,8 @@ def parse_jma(html):
     d = dict(p=a[:, 0], h=a[:, 1], T=T, Td=_dewpoint(T, rh), drct=a[:, 5], sped=a[:, 4],
              name=name.group(1).strip() if name else "", lat=None, lon=None)
     ok = np.isfinite(d["p"]) & np.isfinite(T)
-    if ok.sum() < 10 or not np.nanmax(d["p"][ok]) >= 800:
-        raise SoundingError("気温の観測値が足りません（地上付近のデータが無い）")
+    if ok.sum() < MIN_LAYERS or not np.nanmax(d["p"][ok]) >= 800:
+        raise SoundingError(f"気温の観測値が足りません（気温のある層が{int(ok.sum())}層。地上付近のデータが無い、または観測が途中で終わっています）")
     return d
 
 
@@ -308,6 +321,9 @@ def _draw_emagram(fig, prof, dt, label):
                 f"CAPE: {float(cape.magnitude):.0f} J/kg\nCIN: {float(cin.magnitude):.0f} J/kg")
     except Exception:
         note = "（持ち上げ気塊の診断は計算できませんでした）"
+    trunc = truncation_note(p)
+    if trunc:                                # 観測が途中で終わっているとき: 上空の層が足りないので、CAPE・CIN は参考値
+        note += f"\n{trunc}\nCAPE・CIN は上空が欠けているため参考値"
     if len(wp):
         u, v = mpcalc.wind_components(ws * units("m/s"), wd * units.degree)
         skew.plot_barbs(wp * units.hPa, u, v, y_clip_radius=0.03)
@@ -361,6 +377,10 @@ def _draw_pt(fig, prof, dt, label):
     if has_td:
         skew.plot(p[tdok], spt, "purple", label="θw (飽和温位)")
     skew.ax.legend(loc="upper right", fontsize=8, prop={"family": JP_FONTS, "size": 8})
+    trunc = truncation_note(p)
+    if trunc:
+        skew.ax.text(0.02, 0.98, trunc, transform=skew.ax.transAxes, fontsize=8, va="top", ha="left", family=JP_FONTS,
+                     bbox={"boxstyle": "round,pad=0.3", "fc": "white", "alpha": 0.8})
     if len(wp):
         u, v = mpcalc.wind_components(ws * units("m/s"), wd * units.degree)
         skew.plot_barbs(wp * units.hPa, u, v, y_clip_radius=0.03)
@@ -382,7 +402,7 @@ def render(d, dt, wmo, mode, outpath, source="jma"):
     if mode not in MODES:
         raise ValueError(f"mode は {MODES} のどちらかです")
     prof = _profile(d)
-    if len(prof[0]) < 10:
+    if len(prof[0]) < MIN_LAYERS:
         raise SoundingError("気温の観測値が足りません")
     fig = plt.figure(figsize=(7, 12))
     try:

@@ -1,10 +1,12 @@
 # 実況エマグラム（ワイオミング大学の高層ゾンデ）のテスト。ネットワークは使わない（実際の応答を tests/data に保存してある）
 import json
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace as NS
 
+import matplotlib
 import numpy as np
 import pytest
 
@@ -365,3 +367,43 @@ def test_remote_tip_parses_ls_remote(monkeypatch):
     assert publish.remote_tip("origin", "gh-pages") is None                  # ブランチが無い
     monkeypatch.setattr(publish, "git", lambda *a, **k: NS(returncode=128, stdout="", stderr="x"))
     assert publish.remote_tip("origin", "gh-pages") is None                  # ネットワーク失敗
+
+
+def _truncated_jma_html(top=500):
+    """気象庁の表（石垣島の実際の応答）の、top hPa より上の層を欠測（0 と ///）に置き換えた版（観測が途中で終わった場合）。"""
+    def repl(m):
+        return m.group(0) if float(m.group(2)) >= top else m.group(1) + '<td class="data_0_0">0</td>' + '<td class="data_0_0">///</td>' * 4 + "</tr>"
+    return re.sub(r'(<tr class="mtx"[^>]*><td[^>]*>(\d+)</td>).*?</tr>', repl, JMA_HTML)
+
+
+def test_truncation_note_only_when_the_sounding_ends_low():
+    assert snd.truncation_note([1000, 850, 500]) == "観測は 500hPa まで（これより上は欠測）"
+    assert snd.truncation_note([1000, 500, 250]) is None                          # 250hPa まであれば注記しない
+    assert snd.truncation_note(snd.parse_jma(JMA_HTML)["p"]) is None             # ふつうの観測（100hPa 以上まで）
+    assert snd.truncation_note([]) is None
+
+
+@pytest.mark.parametrize("mode", ["emagram", "pt"])
+def test_jma_sounding_that_ends_at_500hpa_is_drawn_with_a_note(tmp_path, mode, monkeypatch):
+    """観測が 500hPa で終わっても（地上〜500hPa が 9 層）、エラーにせず描く。注記（観測は500hPaまで・CAPE/CINは参考値）を入れる。"""
+    d = snd.parse_jma(_truncated_jma_html(500))
+    assert 5 <= int(np.isfinite(d["T"]).sum()) < 10                                # 以前は 10 層未満で SoundingError だった
+    texts = []
+    import matplotlib.axes
+    real_text = matplotlib.axes.Axes.text
+
+    def spy(self, x, y, s, *a, **k):
+        texts.append(s)
+        return real_text(self, x, y, s, *a, **k)
+
+    monkeypatch.setattr(matplotlib.axes.Axes, "text", spy)
+    out = snd.render(d, DT, "47918", mode, tmp_path / f"{mode}.png")
+    assert out.exists() and out.stat().st_size > 10_000
+    joined = "\n".join(texts)
+    assert "観測は 500hPa まで" in joined
+    assert ("CAPE・CIN" in joined) == (mode == "emagram")                           # CAPE・CIN の注記はエマグラムだけ
+
+
+def test_jma_sounding_with_too_few_layers_is_still_an_error():
+    with pytest.raises(snd.SoundingError, match="層"):
+        snd.parse_jma(_truncated_jma_html(1000))                                    # 地上と 1000hPa だけでは描けない
