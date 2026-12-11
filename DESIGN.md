@@ -244,5 +244,6 @@ robots.txt の確認結果（上の節）を受けて、**取得元をワイオ�
 - **きっかけ**: macOS の `disk writes` レポート（12/3〜12/10）で、書き込みが1日約55〜104GB・プロセス別では `git` が約半分、起動元は nwp_chart_web_sync が最大・tenkizu_web_sync も上位だった。
 - **原因**: 公開ブランチ（gh-pages）は履歴を持たない単独コミットで反映するので、`git fetch --depth 1` は更新のたびにサイト全体（約1GB）を取り直す。取り込みはモデル（ECMWF・GFS）ごと、実況も加えると名前ごとに、サイト全体の作業コピー（worktree）を作っていた。
 - **対策**: ①変更の有無は `git ls-remote`（`publish.remote_tip`）で先頭コミットだけ問い合わせる（取得しない＝ディスクに書かない）。②変更があるときの取り込みは `publish.pull_many` で取得・作業コピーを1回にまとめる（ECMWF・GFS・実況の3つ）。公開側の更新の頻度は変えていないので、取得そのものは更新のたびに残る。
-- **未対応**: ①nwp_chart_web も同じ構成で、`.git` が約20GBに膨らんでいる（`git gc` の整理が要る）。②git を使わず公開サイトから直接取り込む案（大きな改修）。
+- **`.git` の整理（同日）**: `--depth 1` の取得のたびに `.git/shallow` と `origin/gh-pages` の reflog に過去の先頭コミットが溜まり、gc が古い公開スナップショットを保持し続けていた（tenkizu_web は約2.7GB、nwp_chart_web は約20GB）。`shallow` を先頭1件にし、reflog を消して `git gc --prune=now` → tenkizu_web 約0.26GB・nwp_chart_web 約0.9GB。nwp_chart_web にも同じコード修正を入れた。
+- **再発・未対応**: 取得のたびに再び溜まるので、数週間おきに同じ整理が要る（nwp_chart_web で約3GB/週）。取得方式を一時クローンに変える案（溜まらない）や、git を使わず公開サイトから直接取り込む案は未実施。
 
