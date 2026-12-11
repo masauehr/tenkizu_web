@@ -24,7 +24,6 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
 
 import make_charts
 import nwp_data
@@ -60,9 +59,8 @@ def prune(keep_days, dry_run=False):
     return n
 
 
-def sync_sounding(remote, branch):
-    """公開済みの実況エマグラムを取り込み、古い観測時刻を消して manifest.json を合わせる。"""
-    publish.pull(SimpleNamespace(remote=remote, branch=branch, model=None, sounding=True))
+def tidy_sounding():
+    """取り込んだ実況エマグラムの古い観測時刻を消して、manifest.json を合わせる。"""
     for name in sounding.prune(sounding.SOUNDING_DIR, SOUNDING_KEEP):
         log(f"古い観測時刻を削除: sounding/{name}")
     sounding.write_manifest()
@@ -83,7 +81,7 @@ def main():
         return 0
     tip = None
     for k in range(4):  # スリープ復帰直後はネットワークが未接続のことがあるため、20秒おきに最大4回試す
-        tip = publish.fetch_tip(a.remote, a.branch)
+        tip = publish.remote_tip(a.remote, a.branch)       # 先頭コミットの問い合わせだけ（取得しない＝ディスクに書かない）
         if tip is not None:
             break
         if k < 3:
@@ -97,9 +95,8 @@ def main():
         if a.keep_days > 0 and prune(a.keep_days):
             make_charts.write_manifest()          # 古い初期値を消したら一覧も更新
         return 0
-    for m in MODELS:
-        publish.pull(SimpleNamespace(remote=a.remote, branch=a.branch, model=m, sounding=False))
-    sync_sounding(a.remote, a.branch)
+    publish.pull_many(a.remote, a.branch, [*MODELS, "sounding"])    # 取得・作業コピーは1回だけ
+    tidy_sounding()
     if a.keep_days > 0:
         prune(a.keep_days)
     make_charts.write_manifest()

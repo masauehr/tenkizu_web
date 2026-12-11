@@ -91,6 +91,14 @@ def fetch_tip(remote, branch):
     return git("rev-parse", "FETCH_HEAD").stdout.strip()
 
 
+def remote_tip(remote, branch):
+    """公開ブランチの先頭コミットを、取得せずに問い合わせる（git ls-remote。ディスクに書かない）。無い・失敗なら None。"""
+    r = git("ls-remote", remote, f"refs/heads/{branch}", check=False)
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
+    return r.stdout.split()[0]
+
+
 def make_worktree(tip):
     """公開ブランチの内容を一時ディレクトリへ取り出す（ブランチが無ければ空）。"""
     wt = Path(tempfile.mkdtemp(prefix="publish_wt_"))  # 空のディレクトリ（git worktree add は空なら受け付ける）
@@ -308,26 +316,32 @@ def publish(a):
     return 1
 
 
-def pull(a):
-    """公開済みの output/{model}（--sounding なら output/sounding）を手元の output/ へ取り込む（作成済み判定・既存画像の再利用のため）。"""
-    tip = fetch_tip(a.remote, a.branch)
+def pull_many(remote, branch, names):
+    """公開済みの output/<name>（モデル名や sounding）を、まとめて手元の output/ へ取り込む。
+    公開ブランチの取得と作業コピー（worktree）の作成は1回だけ（サイト全体は約1GBあり、名前ごとに作るとディスクへの書き込みが増える）。"""
+    tip = fetch_tip(remote, branch)
     if tip is None:
         print("公開ブランチがまだありません（取り込むものがありません）")
         return 0
     wt = make_worktree(tip)
     try:
-        name = "sounding" if a.sounding and not a.model else a.model
-        src = wt / "output" / name
-        if not src.is_dir():
-            print(f"公開側に output/{name} がありません")
-            return 0
-        dst = ROOT / "output" / name
-        shutil.copytree(src, dst, dirs_exist_ok=True)
-        n = sum(1 for _ in dst.rglob("*.png"))
-        print(f"公開済みの output/{name} を取り込みました（画像 {n} 枚）")
+        for name in names:
+            src = wt / "output" / name
+            if not src.is_dir():
+                print(f"公開側に output/{name} がありません")
+                continue
+            dst = ROOT / "output" / name
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+            n = sum(1 for _ in dst.rglob("*.png"))
+            print(f"公開済みの output/{name} を取り込みました（画像 {n} 枚）")
     finally:
         remove_worktree(wt)
     return 0
+
+
+def pull(a):
+    """公開済みの output/{model}（--sounding なら output/sounding）を手元の output/ へ取り込む（作成済み判定・既存画像の再利用のため）。"""
+    return pull_many(a.remote, a.branch, ["sounding" if a.sounding and not a.model else a.model])
 
 
 def main():

@@ -326,3 +326,29 @@ def test_jma_table_with_all_missing_values_is_a_missing_observation_not_an_error
         snd.parse_jma(html)
     assert snd.fetch(DT, "47678", FakeSession((200, html))) is None
     assert issubclass(snd.SoundingMissing, snd.SoundingError)
+
+def test_pull_many_makes_one_worktree_and_copies_each_name(tmp_path, monkeypatch):
+    """公開分の取り込みは、名前（モデル・sounding）が複数でも取得・作業コピーを1回にする（ディスクへの書き込みを減らす）。"""
+    wt = tmp_path / "wt"
+    for name in ("ecmwf", "sounding"):
+        (wt / "output" / name).mkdir(parents=True)
+        (wt / "output" / name / "a.png").write_bytes(b"x")
+    calls = {"fetch": 0, "worktree": 0, "remove": 0}
+    monkeypatch.setattr(publish, "ROOT", tmp_path / "root")
+    monkeypatch.setattr(publish, "fetch_tip", lambda r, b: calls.__setitem__("fetch", calls["fetch"] + 1) or "tip")
+    monkeypatch.setattr(publish, "make_worktree", lambda tip: calls.__setitem__("worktree", calls["worktree"] + 1) or wt)
+    monkeypatch.setattr(publish, "remove_worktree", lambda w, *a: calls.__setitem__("remove", calls["remove"] + 1))
+    publish.pull_many("origin", "gh-pages", ["ecmwf", "gfs", "sounding"])     # gfs は公開側に無い
+    assert calls == {"fetch": 1, "worktree": 1, "remove": 1}
+    assert (tmp_path / "root" / "output" / "ecmwf" / "a.png").exists() and (tmp_path / "root" / "output" / "sounding" / "a.png").exists()
+    assert not (tmp_path / "root" / "output" / "gfs").exists()
+
+
+def test_remote_tip_parses_ls_remote(monkeypatch):
+    out = NS(returncode=0, stdout="0123abcd\trefs/heads/gh-pages\n", stderr="")
+    monkeypatch.setattr(publish, "git", lambda *a, **k: out)
+    assert publish.remote_tip("origin", "gh-pages") == "0123abcd"
+    monkeypatch.setattr(publish, "git", lambda *a, **k: NS(returncode=0, stdout="", stderr=""))
+    assert publish.remote_tip("origin", "gh-pages") is None                  # ブランチが無い
+    monkeypatch.setattr(publish, "git", lambda *a, **k: NS(returncode=128, stdout="", stderr="x"))
+    assert publish.remote_tip("origin", "gh-pages") is None                  # ネットワーク失敗
