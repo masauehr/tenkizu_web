@@ -316,17 +316,25 @@ def publish(a):
     return 1
 
 
+def clone_tip(remote, branch, dest):
+    """公開ブランチの先頭だけを、一時ディレクトリへクローンする（履歴なし）。成功なら True。
+    作業中のリポジトリの .git を使わないので、取得のたびに古いスナップショット（各約1GB）が溜まらない。"""
+    url = git("remote", "get-url", remote, check=False).stdout.strip() or remote
+    r = git("clone", "--depth", "1", "--single-branch", "--no-tags", "--branch", branch, url, str(dest), check=False)
+    return r.returncode == 0
+
+
 def pull_many(remote, branch, names):
-    """公開済みの output/<name>（モデル名や sounding）を、まとめて手元の output/ へ取り込む。
-    公開ブランチの取得と作業コピー（worktree）の作成は1回だけ（サイト全体は約1GBあり、名前ごとに作るとディスクへの書き込みが増える）。"""
-    tip = fetch_tip(remote, branch)
-    if tip is None:
-        print("公開ブランチがまだありません（取り込むものがありません）")
-        return 0
-    wt = make_worktree(tip)
+    """公開済みの output/<name> を、まとめて手元の output/ へ取り込む（作成済み判定・既存画像の再利用のため）。
+    公開ブランチは一時ディレクトリへ1回だけクローンして取り込み、終わったら捨てる（.git に溜めない）。"""
+    tmp = Path(tempfile.mkdtemp(prefix="publish_pull_"))
     try:
+        site = tmp / "site"
+        if not clone_tip(remote, branch, site):
+            print("公開ブランチを取得できません（まだ無い、またはネットワークの問題）")
+            return 0
         for name in names:
-            src = wt / "output" / name
+            src = site / "output" / name
             if not src.is_dir():
                 print(f"公開側に output/{name} がありません")
                 continue
@@ -335,7 +343,7 @@ def pull_many(remote, branch, names):
             n = sum(1 for _ in dst.rglob("*.png"))
             print(f"公開済みの output/{name} を取り込みました（画像 {n} 枚）")
     finally:
-        remove_worktree(wt)
+        shutil.rmtree(tmp, ignore_errors=True)
     return 0
 
 

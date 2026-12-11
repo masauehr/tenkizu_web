@@ -327,21 +327,34 @@ def test_jma_table_with_all_missing_values_is_a_missing_observation_not_an_error
     assert snd.fetch(DT, "47678", FakeSession((200, html))) is None
     assert issubclass(snd.SoundingMissing, snd.SoundingError)
 
-def test_pull_many_makes_one_worktree_and_copies_each_name(tmp_path, monkeypatch):
-    """公開分の取り込みは、名前（モデル・sounding）が複数でも取得・作業コピーを1回にする（ディスクへの書き込みを減らす）。"""
-    wt = tmp_path / "wt"
-    for name in ("ecmwf", "sounding"):
-        (wt / "output" / name).mkdir(parents=True)
-        (wt / "output" / name / "a.png").write_bytes(b"x")
-    calls = {"fetch": 0, "worktree": 0, "remove": 0}
+def test_pull_many_clones_once_into_a_temp_dir_and_cleans_up(tmp_path, monkeypatch):
+    """取り込みは一時ディレクトリへ1回だけクローンして、終わったら捨てる（作業中の .git に何も溜めない）。"""
+    clones = []
+
+    def fake_git(*args, **kw):
+        if args[0] == "remote":
+            return NS(returncode=0, stdout="https://example.invalid/site.git\n", stderr="")
+        assert args[0] == "clone" and "--depth" in args and args[args.index("--depth") + 1] == "1"
+        dest = Path(args[-1])
+        clones.append(dest)
+        for name in ("ecmwf", "sounding"):
+            (dest / "output" / name).mkdir(parents=True)
+            (dest / "output" / name / "a.png").write_bytes(b"x")
+        return NS(returncode=0, stdout="", stderr="")
+
     monkeypatch.setattr(publish, "ROOT", tmp_path / "root")
-    monkeypatch.setattr(publish, "fetch_tip", lambda r, b: calls.__setitem__("fetch", calls["fetch"] + 1) or "tip")
-    monkeypatch.setattr(publish, "make_worktree", lambda tip: calls.__setitem__("worktree", calls["worktree"] + 1) or wt)
-    monkeypatch.setattr(publish, "remove_worktree", lambda w, *a: calls.__setitem__("remove", calls["remove"] + 1))
-    publish.pull_many("origin", "gh-pages", ["ecmwf", "gfs", "sounding"])     # gfs は公開側に無い
-    assert calls == {"fetch": 1, "worktree": 1, "remove": 1}
+    monkeypatch.setattr(publish, "git", fake_git)
+    publish.pull_many("origin", "gh-pages", ["ecmwf", "missing", "sounding"])      # missing は公開側に無い
+    assert len(clones) == 1 and not clones[0].exists() and not clones[0].parent.exists()   # 一時ディレクトリは残らない
     assert (tmp_path / "root" / "output" / "ecmwf" / "a.png").exists() and (tmp_path / "root" / "output" / "sounding" / "a.png").exists()
-    assert not (tmp_path / "root" / "output" / "gfs").exists()
+    assert not (tmp_path / "root" / "output" / "missing").exists()
+
+
+def test_pull_many_reports_clone_failure_without_raising(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(publish, "ROOT", tmp_path / "root")
+    monkeypatch.setattr(publish, "git", lambda *a, **k: NS(returncode=128 if a[0] == "clone" else 0, stdout="u\n", stderr="x"))
+    assert publish.pull_many("origin", "gh-pages", ["ecmwf"]) == 0
+    assert "取得できません" in capsys.readouterr().out
 
 
 def test_remote_tip_parses_ls_remote(monkeypatch):
