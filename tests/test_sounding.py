@@ -1,6 +1,8 @@
 # 実況エマグラム（ワイオミング大学の高層ゾンデ）のテスト。ネットワークは使わない（実際の応答を tests/data に保存してある）
 import json
 import re
+import shutil
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -329,34 +331,70 @@ def test_jma_table_with_all_missing_values_is_a_missing_observation_not_an_error
     assert snd.fetch(DT, "47678", FakeSession((200, html))) is None
     assert issubclass(snd.SoundingMissing, snd.SoundingError)
 
-def test_pull_many_clones_once_into_a_temp_dir_and_cleans_up(tmp_path, monkeypatch):
-    """取り込みは一時ディレクトリへ1回だけクローンして、終わったら捨てる（作業中の .git に何も溜めない）。"""
-    clones = []
 
-    def fake_git(*args, **kw):
-        if args[0] == "remote":
-            return NS(returncode=0, stdout="https://example.invalid/site.git\n", stderr="")
-        assert args[0] == "clone" and "--depth" in args and args[args.index("--depth") + 1] == "1"
-        dest = Path(args[-1])
-        clones.append(dest)
-        for name in ("ecmwf", "sounding"):
-            (dest / "output" / name).mkdir(parents=True)
-            (dest / "output" / name / "a.png").write_bytes(b"x")
-        return NS(returncode=0, stdout="", stderr="")
+def _site(tmp_path):
+    """公開ブランチ（gh-pages）相当の origin と、それを手元で fetch するクローンを作る。作業用リポジトリ work から公開を更新する。"""
+    origin, work, clone = tmp_path / "origin.git", tmp_path / "work", tmp_path / "clone"
 
-    monkeypatch.setattr(publish, "ROOT", tmp_path / "root")
-    monkeypatch.setattr(publish, "git", fake_git)
-    publish.pull_many("origin", "gh-pages", ["ecmwf", "missing", "sounding"])      # missing は公開側に無い
-    assert len(clones) == 1 and not clones[0].exists() and not clones[0].parent.exists()   # 一時ディレクトリは残らない
-    assert (tmp_path / "root" / "output" / "ecmwf" / "a.png").exists() and (tmp_path / "root" / "output" / "sounding" / "a.png").exists()
-    assert not (tmp_path / "root" / "output" / "missing").exists()
+    def sh(cwd, *a):
+        r = subprocess.run(list(a), cwd=cwd, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+    sh(tmp_path, "git", "init", "-q", "--bare", "-b", "main", str(origin))
+    sh(tmp_path, "git", "clone", "-q", str(origin), str(work))
+    sh(work, "git", "config", "user.email", "t"), sh(work, "git", "config", "user.name", "t")
+    (work / "a.txt").write_text("m")
+    sh(work, "git", "add", "."), sh(work, "git", "commit", "-q", "-m", "m"), sh(work, "git", "push", "-q", "origin", "main")
+    sh(tmp_path, "git", "clone", "-q", str(origin), str(clone))
+
+    def publish_site(files, msg="p"):
+        """files は {相対パス: バイト列}。履歴なしの単独コミットで gh-pages を更新する（実際の公開と同じ）。"""
+        sh(work, "git", "checkout", "-q", "--orphan", "gp")
+        sh(work, "git", "rm", "-rqf", "--cached", ".")
+        for old in work.glob("output"):
+            shutil.rmtree(old)
+        for rel, data in files.items():
+            f = work / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(data)
+        sh(work, "git", "add", "-A", "output"), sh(work, "git", "commit", "-q", "-m", msg)
+        sh(work, "git", "push", "-q", "-f", "origin", "gp:gh-pages")
+        sh(work, "git", "checkout", "-qf", "main"), sh(work, "git", "branch", "-qD", "gp")
+    return clone, publish_site
 
 
-def test_pull_many_reports_clone_failure_without_raising(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(publish, "ROOT", tmp_path / "root")
-    monkeypatch.setattr(publish, "git", lambda *a, **k: NS(returncode=128 if a[0] == "clone" else 0, stdout="u\n", stderr="x"))
-    assert publish.pull_many("origin", "gh-pages", ["ecmwf"]) == 0
-    assert "取得できません" in capsys.readouterr().out
+def test_pull_many_writes_only_new_or_changed_files(tmp_path, monkeypatch, capsys):
+    """差分の取り込み: 2回目は何も書かず、新しい初期値・内容が変わった画像だけを書く。初期値以外のフォルダ・取り込み対象外のモデルには触れない。"""
+    clone, publish_site = _site(tmp_path)
+    monkeypatch.setattr(publish, "ROOT", clone)
+    site = {"output/ecmwf/2026121000/asia/a.png": b"A" * 1000, "output/ecmwf/2026121000/asia/b.png": b"B" * 1000,
+            "output/sounding/2026121000/x.png": b"X" * 500, "output/ecmwf/manifest.json": b"{}", "output/gsm/2026121000/g.png": b"G"}
+    publish_site(site)
+    publish.pull_many("origin", "gh-pages", ["ecmwf", "sounding", "nodata"])
+    out = clone / "output"
+    assert (out / "ecmwf/2026121000/asia/a.png").read_bytes() == b"A" * 1000 and (out / "sounding/2026121000/x.png").exists()
+    assert not (out / "ecmwf/manifest.json").exists() and not (out / "gsm").exists()          # 初期値の下だけ・指定した名前だけ
+    msg = capsys.readouterr().out
+    assert "新規・更新 2 枚" in msg and "nodata がありません" in msg
+    (out / "gsm").mkdir()
+    (out / "gsm" / "local.png").write_bytes(b"L")                                              # ローカル専用データ
+    mtime = (out / "ecmwf/2026121000/asia/a.png").stat().st_mtime_ns
+    publish.pull_many("origin", "gh-pages", ["ecmwf"])
+    assert "新規・更新 0 枚" in capsys.readouterr().out and (out / "ecmwf/2026121000/asia/a.png").stat().st_mtime_ns == mtime   # 変化なし＝書かない
+    site["output/ecmwf/2026121012/asia/a.png"] = b"N" * 1000                                   # 新しい初期値
+    site["output/ecmwf/2026121000/asia/b.png"] = b"b" * 1000                                   # 同じ名前で内容が変わった（作り直し）
+    publish_site(site, "p2")
+    publish.pull_many("origin", "gh-pages", ["ecmwf"])
+    assert "新規・更新 2 枚" in capsys.readouterr().out
+    assert (out / "ecmwf/2026121012/asia/a.png").read_bytes() == b"N" * 1000 and (out / "ecmwf/2026121000/asia/b.png").read_bytes() == b"b" * 1000
+    assert (out / "ecmwf/2026121000/asia/a.png").stat().st_mtime_ns == mtime and (out / "gsm" / "local.png").exists()
+    assert not list(out.rglob("*.tmp"))
+
+
+def test_pull_many_reports_missing_branch(tmp_path, monkeypatch, capsys):
+    clone, _ = _site(tmp_path)
+    monkeypatch.setattr(publish, "ROOT", clone)
+    assert publish.pull_many("origin", "gh-pages", ["ecmwf"]) == 0                           # 公開ブランチが無い
+    assert "まだありません" in capsys.readouterr().out
 
 
 def test_remote_tip_parses_ls_remote(monkeypatch):

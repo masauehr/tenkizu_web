@@ -26,6 +26,7 @@
   - コミットの作者は bot（ユーザーのメールアドレスは使わない）。
 """
 import argparse
+import hashlib
 import os
 import random
 import re
@@ -40,8 +41,8 @@ ROOT = Path(__file__).resolve().parent
 BOT = ["-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com"]
 
 
-def git(*args, cwd=ROOT, check=True, capture=True):
-    r = subprocess.run(["git", *args], cwd=cwd, check=False, text=True,
+def git(*args, cwd=None, check=True, capture=True):
+    r = subprocess.run(["git", *args], cwd=cwd or ROOT, check=False, text=True,
                        stdout=subprocess.PIPE if capture else None, stderr=subprocess.PIPE if capture else None)
     if check and r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} が失敗: {(r.stderr or '').strip()}")
@@ -316,34 +317,75 @@ def publish(a):
     return 1
 
 
-def clone_tip(remote, branch, dest):
-    """公開ブランチの先頭だけを、一時ディレクトリへクローンする（履歴なし）。成功なら True。
-    作業中のリポジトリの .git を使わないので、取得のたびに古いスナップショット（各約1GB）が溜まらない。"""
-    url = git("remote", "get-url", remote, check=False).stdout.strip() or remote
-    r = git("clone", "--depth", "1", "--single-branch", "--no-tags", "--branch", branch, url, str(dest), check=False)
-    return r.returncode == 0
+def ls_tree(tip, path):
+    """tip の path（ディレクトリ）以下の全ファイルを [(blob の SHA, バイト数, path からの相対パス)] で返す（無ければ空）。"""
+    r = subprocess.run(["git", "ls-tree", "-r", "-l", "-z", f"{tip}:{path}"], cwd=ROOT, capture_output=True)
+    if r.returncode != 0:
+        return []
+    out = []
+    for ent in r.stdout.decode("utf-8", "replace").split("\0"):
+        if "\t" not in ent:
+            continue
+        meta, rel = ent.split("\t", 1)
+        parts = meta.split()
+        if len(parts) >= 4 and parts[1] == "blob":
+            out.append((parts[2], int(parts[3]), rel))
+    return out
+
+
+def blob_sha(path):
+    """ファイルの git blob の SHA-1（git hash-object と同じ。内容が公開側と同じか比べるのに使う）。"""
+    data = Path(path).read_bytes()
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def write_blobs(items, dst_root, batch=200):
+    """[(SHA, 相対パス)] の blob を、git cat-file --batch で読んで dst_root 以下へ書く（1ファイルずつ一時ファイル経由で置き換える）。"""
+    if not items:
+        return
+    p = subprocess.Popen(["git", "cat-file", "--batch"], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        for i in range(0, len(items), batch):           # 一度に流す量を抑える（標準入力と標準出力の詰まりを避ける）
+            chunk = items[i:i + batch]
+            p.stdin.write("".join(f"{sha}\n" for sha, _ in chunk).encode())
+            p.stdin.flush()
+            for sha, rel in chunk:
+                head = p.stdout.readline().split()
+                if len(head) != 3 or head[1] != b"blob":
+                    raise RuntimeError(f"git cat-file の応答が不正です: {sha} {head}")
+                data = p.stdout.read(int(head[2]))
+                p.stdout.read(1)                         # 末尾の改行
+                dst = Path(dst_root) / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dst.with_name(dst.name + ".tmp")
+                tmp.write_bytes(data)
+                tmp.replace(dst)
+    finally:
+        p.stdin.close()
+        p.wait()
 
 
 def pull_many(remote, branch, names):
-    """公開済みの output/<name> を、まとめて手元の output/ へ取り込む（作成済み判定・既存画像の再利用のため）。
-    公開ブランチは一時ディレクトリへ1回だけクローンして取り込み、終わったら捨てる（.git に溜めない）。"""
-    tmp = Path(tempfile.mkdtemp(prefix="publish_pull_"))
-    try:
-        site = tmp / "site"
-        if not clone_tip(remote, branch, site):
-            print("公開ブランチを取得できません（まだ無い、またはネットワークの問題）")
-            return 0
-        for name in names:
-            src = site / "output" / name
-            if not src.is_dir():
-                print(f"公開側に output/{name} がありません")
-                continue
-            dst = ROOT / "output" / name
-            shutil.copytree(src, dst, dirs_exist_ok=True)
-            n = sum(1 for _ in dst.rglob("*.png"))
-            print(f"公開済みの output/{name} を取り込みました（画像 {n} 枚）")
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+    """公開済みの output/<name>（モデル名や sounding）を手元の output/ へ取り込む（作成済み判定・既存画像の再利用のため）。
+    差分だけ取得（fetch --depth 1）し、手元に無い・内容が違う画像だけを書く（新しい初期値の分だけ。サイト全体を作業コピーや丸ごとコピーで書き直さない）。
+    初期値のフォルダ（10桁の数字）の下だけが対象。manifest.json などは手元で作り直す。"""
+    tip = fetch_tip(remote, branch)
+    if tip is None:
+        print("公開ブランチがまだありません（取り込むものがありません）")
+        return 0
+    for name in names:
+        entries = [e for e in ls_tree(tip, f"output/{name}") if re.fullmatch(r"\d{10}", e[2].split("/", 1)[0])]
+        if not entries:
+            print(f"公開側に output/{name} がありません")
+            continue
+        dst = ROOT / "output" / name
+        need = []
+        for sha, size, rel in entries:
+            f = dst / rel
+            if not (f.is_file() and f.stat().st_size == size and blob_sha(f) == sha):
+                need.append((sha, rel))
+        write_blobs(need, dst)
+        print(f"公開済みの output/{name} を取り込みました（新規・更新 {len(need)} 枚 / 取り込み済みで省略 {len(entries) - len(need)} 枚）")
     return 0
 
 
