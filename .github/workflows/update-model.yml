@@ -69,7 +69,8 @@ jobs:
 
       - name: 日本語フォント（図の中の日本語表示用）
         run: |
-          sudo apt-get update -qq
+          # パッケージ一覧の更新は、外部の apt リポジトリ（Microsoft など）が一時的に 403 を返すと失敗するため、失敗しても続ける
+          sudo apt-get update -qq || true
           sudo apt-get install -y -qq fonts-noto-cjk
           python -c "import matplotlib.font_manager as fm; print([f.name for f in fm.fontManager.ttflist if 'CJK' in f.name][:3])"
 
