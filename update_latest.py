@@ -177,6 +177,11 @@ def main():
                 log(f"{model}: FT{a.max_ft}hまで揃った初期値が見つかりません")
                 continue
             init_s = f"{init:%Y%m%d%H}"
+            # 配信元の接続切断で新しい初期値の確認に失敗すると古い初期値まで遡るため、作成済みより古いものは取らない
+            built = [d.name for d in (OUTPUT_DIR / model).glob("*") if is_built(model, d.name, a.max_ft, iv)]
+            if not a.force and built and init_s < max(built):
+                log(f"{model}: {init_s} は作成済みの {max(built)} より古いためスキップ")
+                continue
             if not a.force and is_built(model, init_s, a.max_ft, iv):
                 log(f"{model}: {init_s} は作成済み")
                 continue
