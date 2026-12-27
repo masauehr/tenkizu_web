@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parent
 OUTPUT_DIR = ROOT / "output"
 LOCK = OUTPUT_DIR / ".update.lock"
 LOCK_STALE_SEC = 3 * 3600
+CHILD_TIMEOUT_SEC = 2 * 3600   # これを超えた作図プロセスは固まったとみなして終了する（次回の自動実行を止めないため）
 
 
 def log(msg):
@@ -71,6 +72,16 @@ def acquire_lock():
         log(f"古いロック（{age / 3600:.1f}時間前）を無視して続行")
     LOCK.write_text(str(os.getpid()))
     return True
+
+
+def wait_child(model, proc):
+    """作図プロセスの終了を待つ。制限時間を超えたら終了させる。"""
+    try:
+        return proc.wait(timeout=CHILD_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        log(f"{model}: {CHILD_TIMEOUT_SEC // 3600}時間たっても終わらないため終了します")
+        proc.kill()
+        return proc.wait()
 
 
 def is_built(model, init_s, max_ft, interval):  # interval はモデルごとの値を渡す
@@ -195,11 +206,10 @@ def main():
             if a.sequential:
                 procs = []
                 for model, init_s, iv in todo:
-                    r = subprocess.run(cmd_for(model, init_s, iv), cwd=ROOT)
-                    procs.append((model, r.returncode))
+                    procs.append((model, wait_child(model, subprocess.Popen(cmd_for(model, init_s, iv), cwd=ROOT))))
             else:
                 running = [(m, subprocess.Popen(cmd_for(m, i, v), cwd=ROOT)) for m, i, v in todo]  # モデルごとに別プロセスで並行
-                procs = [(m, pr.wait()) for m, pr in running]
+                procs = [(m, wait_child(m, pr)) for m, pr in running]
             for model, rc in procs:
                 log(f"{model}: make_charts 終了コード {rc}")
                 rc_all = rc_all or rc

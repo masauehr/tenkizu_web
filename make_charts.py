@@ -17,6 +17,7 @@ import argparse
 import json
 import re
 import sys
+import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -207,9 +208,13 @@ def build(a):
     print(f"{model}: 取得と作図を並行して実行（FT {len(ft_list)} 個、必要な変数だけ取得）", flush=True)
     results = []
     with ThreadPoolExecutor(max_workers=a.dl_jobs) as dl_ex:
-        dl_futs = [dl_ex.submit(dl, ft) for ft in ft_list]
         if a.jobs > 1:
             with ProcessPoolExecutor(max_workers=a.jobs) as rn_ex:
+                # 作図プロセスは、ダウンロードのスレッドを動かす前に全部起動しておく。
+                # macOSでは通信中のスレッドがある状態で子プロセスを起動(fork)するとデッドロックする
+                for f in [rn_ex.submit(time.sleep, 0.5) for _ in range(a.jobs)]:
+                    f.result()
+                dl_futs = [dl_ex.submit(dl, ft) for ft in ft_list]
                 rn_futs = []
                 for f in as_completed(dl_futs):
                     ft, ok = f.result()
@@ -220,6 +225,7 @@ def build(a):
                         print(f"  {model} FT{ft}h 取得失敗（スキップ）", flush=True)
                 results = [f.result() for f in rn_futs]
         else:
+            dl_futs = [dl_ex.submit(dl, ft) for ft in ft_list]
             for f in as_completed(dl_futs):
                 ft, ok = f.result()
                 if ok:
