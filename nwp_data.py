@@ -7,7 +7,8 @@
 必要な変数だけなら ECMWF 約22MB、GFS 約40MB/ステップ。取得した小さなGRIB2は作図後に捨ててよい
 （サーバーに残すのは完成したPNGだけ）。認証は不要。
 
-  ECMWF: https://data.ecmwf.int/forecasts/{YYYYMMDD}/{HH}z/ifs/0p25/oper/{YYYYMMDDHH}0000-{step}h-oper-fc.{grib2,index}
+  ECMWF: {取得先}/{YYYYMMDD}/{HH}z/ifs/0p25/oper/{YYYYMMDDHH}0000-{step}h-oper-fc.{grib2,index}
+         取得先は ECM_BASES の順（Google Cloud・AWS の公式の複製 → 公式サーバー https://data.ecmwf.int/forecasts）
          利用条件: CC-BY-4.0（出典明記）。00/12UTCは360hまで、06/18UTCは90hまで。
   GFS  : https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{YYYYMMDD}/{HH}/atmos/gfs.t{HH}z.pgrb2.0p25.f{FFF}{,.idx}
          NOAAの成果物（米国政府、出典明記を推奨）。
@@ -119,7 +120,16 @@ def legal_text(model: str, year: int, accessed: str) -> dict:
     return dict(short=short, notice=notice, license_url=GFS_REGISTRY_URL)
 
 
-ECM_BASE = "https://data.ecmwf.int/forecasts"
+# ECMWF の取得先（先頭から順に試し、だめなら次へ）。公式サーバー data.ecmwf.int は 12Z 公開直後（UTC 20時前後）に
+# 混んで接続を切ることがあるため（2026-12-20〜27 に4回）、ECMWF が公式に置いている複製を先に使う。
+# 中身・ファイル名・索引のバイト位置は同じで、利用条件も同じ（CC BY 4.0）。2026-12-28 変更。
+# AWS の複製は 503（SlowDown）を返すことがあった（2026-12-28 確認）ので Google Cloud を先にした。
+ECM_BASES = (
+    "https://storage.googleapis.com/ecmwf-open-data",
+    "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com",
+    "https://data.ecmwf.int/forecasts",
+)
+ECM_BASE = ECM_BASES[0]
 GFS_BASE = "https://noaa-gfs-bdp-pds.s3.amazonaws.com"
 
 PLEVELS = (1000, 975, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100)  # 存在する面だけが使われる（ECMWFオープンデータに975は無い）。断面図・エマグラムの鉛直解像度のため 2026-11-11 に 1000/600/400/250/150/100 を追加
@@ -133,20 +143,45 @@ def parse_init(text: str) -> datetime:
 
 
 # ------------------------------------------------------------------ URL
-def base_url(model: str, init: datetime, ft: int) -> str:
-    """索引・拡張子を除いたURL。"""
+def base_url(model: str, init: datetime, ft: int, base: str | None = None) -> str:
+    """索引・拡張子を除いたURL。base は ECMWF の取得先（省略時は ECM_BASES の先頭）。"""
     if model in ECMWF_LIKE:
-        return (f"{ECM_BASE}/{init:%Y%m%d}/{init:%H}z/{ECMWF_LIKE[model]}/0p25/oper/"
+        return (f"{base or ECM_BASE}/{init:%Y%m%d}/{init:%H}z/{ECMWF_LIKE[model]}/0p25/oper/"
                 f"{init:%Y%m%d%H}0000-{ft}h-oper-fc")
     return f"{GFS_BASE}/gfs.{init:%Y%m%d}/{init:%H}/atmos/gfs.t{init:%H}z.pgrb2.0p25.f{ft:03d}"
 
 
-def index_url(model: str, init: datetime, ft: int) -> str:
-    return base_url(model, init, ft) + (".index" if model in ECMWF_LIKE else ".idx")
+def index_url(model: str, init: datetime, ft: int, base: str | None = None) -> str:
+    return base_url(model, init, ft, base) + (".index" if model in ECMWF_LIKE else ".idx")
 
 
-def data_url(model: str, init: datetime, ft: int) -> str:
-    return base_url(model, init, ft) + (".grib2" if model in ECMWF_LIKE else "")
+def data_url(model: str, init: datetime, ft: int, base: str | None = None) -> str:
+    return base_url(model, init, ft, base) + (".grib2" if model in ECMWF_LIKE else "")
+
+
+def _bases(model: str):
+    """取得先の候補（ECMWF は ECM_BASES の順。GFS は1つ）。"""
+    return ECM_BASES if model in ECMWF_LIKE else (None,)
+
+
+def _get(urls, headers=None, timeout=60, tries=4, ok=(200,)):
+    """urls を順に試して GET する。全部だめなら少し待って最初からやり直す（tries 周・待ちは5,10,15秒）。最後の例外を投げる。
+
+    AWS の複製も混むと 503（SlowDown）を返すことがある（2026-12-28 確認）ので、待ってやり直す。
+    """
+    last = None
+    for attempt in range(tries):
+        for u in urls:
+            try:
+                r = requests.get(u, headers=headers or HEADERS, timeout=timeout)
+                if r.status_code in ok:
+                    return r
+                last = requests.HTTPError(f"HTTP {r.status_code}", response=r)
+            except requests.RequestException as e:
+                last = e
+        if attempt < tries - 1:
+            time.sleep(5 * (attempt + 1))
+    raise last
 
 
 def max_step(model: str, init: datetime) -> int:
@@ -166,7 +201,8 @@ def _head_ok(url: str) -> bool:
 
 
 def is_available(model: str, init: datetime, ft: int) -> bool:
-    return _head_ok(index_url(model, init, ft)) and _head_ok(data_url(model, init, ft))
+    return any(_head_ok(index_url(model, init, ft, b)) and _head_ok(data_url(model, init, ft, b))
+               for b in _bases(model))
 
 
 def candidate_inits(days_back: int = 3):
@@ -198,8 +234,7 @@ def find_latest_complete(model: str, max_ft: int, interval: int, days_back: int 
 
 # ------------------------------------------------------------------ 索引 → バイト範囲
 def _ecmwf_rows(model, init, ft):
-    r = requests.get(index_url(model, init, ft), headers=HEADERS, timeout=60)
-    r.raise_for_status()
+    r = _get([index_url(model, init, ft, b) for b in _bases(model)], timeout=60)
     return [json.loads(l) for l in r.text.splitlines() if l.strip()]
 
 
@@ -264,25 +299,19 @@ def _merge(ranges):
     return merged
 
 
-def _download_ranges(url: str, ranges, dest: Path) -> Path | None:
-    """指定バイト範囲を連結して dest に保存（GRIB2はメッセージ連結でそのまま読める）。"""
+def _download_ranges(url, ranges, dest: Path) -> Path | None:
+    """指定バイト範囲を連結して dest に保存（GRIB2はメッセージ連結でそのまま読める）。
+
+    url は1つ、または取得先の候補のリスト（ECMWF の複製と公式サーバー。同じファイルなのでバイト位置は共通）。
+    """
+    urls = [url] if isinstance(url, str) else list(url)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(".part")
     try:
         with open(tmp, "wb") as f:
             for off, ln in _merge(ranges):
                 hdr = dict(HEADERS, Range=f"bytes={off}-{'' if ln is None else off + ln - 1}")
-                for attempt in range(3):
-                    try:
-                        r = requests.get(url, headers=hdr, timeout=120)
-                        if r.status_code in (200, 206):
-                            f.write(r.content)
-                            break
-                        raise requests.RequestException(f"HTTP {r.status_code}")
-                    except requests.RequestException:
-                        if attempt == 2:
-                            raise
-                        time.sleep(2 * (attempt + 1))
+                f.write(_get(urls, headers=hdr, timeout=120, ok=(200, 206)).content)
         tmp.rename(dest)
         return dest
     except requests.RequestException as e:
@@ -304,7 +333,7 @@ def fetch_subset(model: str, init: datetime, ft: int, data_dir: Path = DEFAULT_D
     if not sel:
         print(f"  必要な変数が索引に見つかりません {model} FT{ft}")
         return None
-    return _download_ranges(data_url(model, init, ft), sel, dest)
+    return _download_ranges([data_url(model, init, ft, b) for b in _bases(model)], sel, dest)
 
 
 def fetch_tp_only(init: datetime, ft: int, data_dir: Path = DEFAULT_DATA_DIR, model: str = "ecmwf") -> Path | None:
@@ -317,7 +346,7 @@ def fetch_tp_only(init: datetime, ft: int, data_dir: Path = DEFAULT_DATA_DIR, mo
     except requests.RequestException:
         return None
     sel = [(r["_offset"], r["_length"]) for r in rows if r["param"] == "tp" and r.get("levtype") == "sfc"]
-    return _download_ranges(data_url(model, init, ft), sel, dest) if sel else None
+    return _download_ranges([data_url(model, init, ft, b) for b in _bases(model)], sel, dest) if sel else None
 
 
 # ------------------------------------------------------------------ 読み込み
