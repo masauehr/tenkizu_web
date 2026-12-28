@@ -31,6 +31,7 @@ import os
 import random
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -41,9 +42,18 @@ ROOT = Path(__file__).resolve().parent
 BOT = ["-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com"]
 
 
-def git(*args, cwd=None, check=True, capture=True):
-    r = subprocess.run(["git", *args], cwd=cwd or ROOT, check=False, text=True,
-                       stdout=subprocess.PIPE if capture else None, stderr=subprocess.PIPE if capture else None)
+def git(*args, cwd=None, check=True, capture=True, timeout=None):
+    pipe = subprocess.PIPE if capture else None
+    # 時間制限を付けるときは別のプロセスグループにして、子の git-remote-https ごと止める（残ると出力待ちで固まる）
+    with subprocess.Popen(["git", *args], cwd=cwd or ROOT, text=True, stdout=pipe, stderr=pipe,
+                          start_new_session=timeout is not None) as p:
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.communicate()
+            raise RuntimeError(f"git {' '.join(args)} が {timeout} 秒で終わりません")
+    r = subprocess.CompletedProcess(p.args, p.returncode, out, err)
     if check and r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} が失敗: {(r.stderr or '').strip()}")
     return r
@@ -84,12 +94,21 @@ def parse_args():
     return a
 
 
-def fetch_tip(remote, branch):
-    """公開ブランチの先頭コミット（無ければ None）を取得する。"""
-    r = git("fetch", "--depth", "1", remote, branch, check=False)
-    if r.returncode != 0:
-        return None
-    return git("rev-parse", "FETCH_HEAD").stdout.strip()
+def fetch_tip(remote, branch, tries=3):
+    """公開ブランチの先頭コミットを取得する（ブランチが無ければ None）。
+    問い合わせ・取得の失敗は例外にする（「ブランチが無い」と扱うと、公開中の画像を最新分だけで置き換えてしまうため）。"""
+    slow = ("-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60")   # 通信が60秒ほぼ止まれば git 側で打ち切る
+    for n in range(1, tries + 1):
+        try:
+            if not git(*slow, "ls-remote", remote, f"refs/heads/{branch}", timeout=120).stdout.strip():
+                return None
+            git(*slow, "fetch", "--depth", "1", remote, branch, timeout=600)
+            return git("rev-parse", "FETCH_HEAD").stdout.strip()
+        except RuntimeError as e:
+            if n == tries:
+                raise
+            print(f"公開ブランチの取得に失敗（{n}/{tries}回目）: {e}", flush=True)
+            time.sleep(10 * n)
 
 
 def remote_tip(remote, branch):
