@@ -176,6 +176,7 @@ def _get(urls, headers=None, timeout=60, tries=4, ok=(200,)):
                 r = requests.get(u, headers=headers or HEADERS, timeout=timeout)
                 status = r.status_code
                 if r.status_code in ok:
+                    r.source = u.split("/")[2]      # 実際に取れた取得先（ログ用）
                     return r
                 last = requests.HTTPError(f"HTTP {r.status_code}", response=r)
             except requests.RequestException as e:
@@ -309,13 +310,19 @@ def _download_ranges(url, ranges, dest: Path) -> Path | None:
     """
     urls = [url] if isinstance(url, str) else list(url)
     dest.parent.mkdir(parents=True, exist_ok=True)
+    used = []                          # 実際に使った取得先（ログ用）
     tmp = dest.with_suffix(".part")
     try:
         with open(tmp, "wb") as f:
             for off, ln in _merge(ranges):
                 hdr = dict(HEADERS, Range=f"bytes={off}-{'' if ln is None else off + ln - 1}")
-                f.write(_get(urls, headers=hdr, timeout=120, ok=(200, 206)).content)
+                r = _get(urls, headers=hdr, timeout=120, ok=(200, 206))
+                if r.source not in used:
+                    used.append(r.source)
+                f.write(r.content)
         tmp.rename(dest)
+        if len(urls) > 1:                 # 取得先が複数ある（ECMWF）ときだけ、どこから取れたかを出す
+            print(f"  取得先 {dest.name}: {', '.join(used)}", flush=True)
         return dest
     except requests.RequestException as e:
         print(f"  ダウンロード失敗 {dest.name}: {e}")
