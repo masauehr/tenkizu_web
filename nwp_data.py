@@ -174,11 +174,14 @@ def _get(urls, headers=None, timeout=60, tries=4, ok=(200,)):
         for u in urls:
             try:
                 r = requests.get(u, headers=headers or HEADERS, timeout=timeout)
+                status = r.status_code
                 if r.status_code in ok:
                     return r
                 last = requests.HTTPError(f"HTTP {r.status_code}", response=r)
             except requests.RequestException as e:
-                last = e
+                status, last = None, e
+        if status == 404:      # 最後の候補（公式サーバー）に無い＝まだ配信されていないので待たない（AWS は 503 を返すことがあり、全部の 404 は条件にできない）
+            break
         if attempt < tries - 1:
             time.sleep(5 * (attempt + 1))
     raise last
